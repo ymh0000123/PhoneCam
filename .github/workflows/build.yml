@@ -82,6 +82,11 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: 安装 Wails CLI 的 Linux 依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgtk-4-dev libwebkitgtk-6.0-dev
+
       - name: 安装 Android SDK 组件
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
