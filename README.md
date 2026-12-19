@@ -61,13 +61,9 @@ wails3 task android:build ARCH=arm64
 wails3 task android:assemble:apk
 ```
 
-Android 正式包统一使用自建签名：`E:\p\3-p\xiaofeishu.keystore`，alias `xiaofeishu`，口令从环境变量 `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` 或 `local.properties` 读取，不上传仓库。
-
 ## 自动构建
 
 推送到 `master` 或在 GitHub Actions 页面手动运行 `Build` 工作流，会自动构建并上传两个产物：
 
 - `PhoneCam-desktop-windows-x64`：`phonecam-desktop.exe` + `h264dec.dll`
 - `PhoneCam-android-arm64-apk`：`phonecam-phone.apk`
-
-Android 默认构建调试签名的 APK。要用统一签名的 release 包，在仓库 Settings → Secrets and variables → Actions 里添加 `ANDROID_KEYSTORE_BASE64`（keystore 文件的 base64 文本）、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD` 即可。

@@ -68,6 +68,8 @@ let drawLoopId = 0
 // 推流过程中的各种对象和计数，不需要跟着界面刷新。
 let reader: ReadableStreamDefaultReader<VideoFrame> | null = null
 let encoder: VideoEncoder | null = null
+let encodedWidth = 0
+let encodedHeight = 0
 let quality: Quality | null = null
 // 要不要让编码器出一张基准帧。新连接、丢过帧、电脑要求时都要。
 let needKey = true
@@ -97,7 +99,7 @@ watch([stream, videoEl], () => {
   if (stream.value) el.play().catch(() => {})
 })
 
-// 推流时让手机原生代码保持屏幕常亮并调到最暗；不在推流就恢复，免得平时也亮着。
+// 推流时让手机原生代码保持屏幕常亮，免得息屏后摄像头被系统停掉；不在推流就取消。
 watch(phase, (value) => {
   try {
     nativeBridge?.setScreenAwake?.(value === 'streaming')
@@ -180,6 +182,129 @@ function drawLoop() {
   drawLoopId = requestAnimationFrame(drawLoop)
 }
 
+// 当前画面的实际方向和尺寸。WebCodecs 的 VideoFrame 带旋转/翻转信息时直接按它来；
+// 老版本 WebView 没有这些信息，就按屏幕方向和摄像头朝向推算。
+type FrameOrientation = {
+  width: number
+  height: number
+  rotation: 0 | 90 | 180 | 270
+  flip: boolean
+  fromMetadata: boolean
+}
+
+function normalizeRotation(degrees: number): 0 | 90 | 180 | 270 {
+  const stepped = Math.round(degrees / 90) * 90
+  return (((stepped % 360) + 360) % 360) as 0 | 90 | 180 | 270
+}
+
+// 设备相对竖持方向转过的角度：0/90/180/270。
+function screenAngle(): number | null {
+  const orientation = (screen as { orientation?: { angle?: number; type?: string } }).orientation
+  if (orientation) {
+    if (typeof orientation.angle === 'number' && Number.isFinite(orientation.angle)) {
+      return normalizeRotation(orientation.angle)
+    }
+    const byType: Record<string, number> = {
+      'portrait-primary': 0,
+      'landscape-primary': 90,
+      'portrait-secondary': 180,
+      'landscape-secondary': 270,
+    }
+    if (orientation.type && orientation.type in byType) return byType[orientation.type]
+  }
+  const legacy = (window as unknown as { orientation?: number }).orientation
+  if (typeof legacy === 'number' && Number.isFinite(legacy)) return normalizeRotation(legacy)
+  return window.innerWidth > window.innerHeight ? 90 : 0
+}
+
+// 常见安卓后置摄像头传感器方向是 90°，前置是 270°；
+// 减去设备转过的角度，就是当前要把传感器原始画面顺时针转正的角度。
+function screenRotation(): 0 | 90 | 180 | 270 {
+  const angle = screenAngle() ?? 0
+  const sensor = facing.value === 'user' ? 270 : 90
+  return normalizeRotation(sensor - angle)
+}
+
+function frameOrientation(frame: VideoFrame): FrameOrientation | null {
+  const raw = frame as VideoFrame & { rotation?: number; flip?: boolean; codedWidth?: number; codedHeight?: number }
+  if (typeof raw.rotation === 'number' && Number.isFinite(raw.rotation)) {
+    const width = frame.displayWidth
+    const height = frame.displayHeight
+    if (!width || !height) return null
+    return {
+      width,
+      height,
+      rotation: normalizeRotation(raw.rotation),
+      flip: raw.flip === true,
+      fromMetadata: true,
+    }
+  }
+  const rotation = screenRotation()
+  const rawW = raw.codedWidth || frame.displayWidth
+  const rawH = raw.codedHeight || frame.displayHeight
+  if (!rawW || !rawH) return null
+  return {
+    width: rotation % 180 === 0 ? rawW : rawH,
+    height: rotation % 180 === 0 ? rawH : rawW,
+    rotation,
+    flip: false,
+    fromMetadata: false,
+  }
+}
+
+// 把画面按当前方向画正到页面里可见的画布，再取出一帧不带旋转标记的画面给编码器。
+// 编码器只编码像素本身，电脑端也拿不到旋转标记，所以必须在发出去之前把方向转进像素。
+function bakeOrientation(frame: VideoFrame, o: FrameOrientation, mirrorImage: boolean, canvas: HTMLCanvasElement): VideoFrame | null {
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  if (canvas.width !== o.width || canvas.height !== o.height) {
+    canvas.width = o.width
+    canvas.height = o.height
+  }
+  const raw = frame as VideoFrame & { codedWidth?: number; codedHeight?: number }
+  ctx.save()
+  try {
+    if (o.fromMetadata) {
+      if (mirrorImage) {
+        ctx.translate(o.width, 0)
+        ctx.scale(-1, 1)
+      }
+      // 新版 Chromium 的 drawImage 会按帧自带的旋转和翻转信息画正。
+      ctx.drawImage(frame, 0, 0, o.width, o.height)
+    } else {
+      const rawW = raw.codedWidth || frame.displayWidth
+      const rawH = raw.codedHeight || frame.displayHeight
+      ctx.translate(o.width / 2, o.height / 2)
+      if (mirrorImage) ctx.scale(-1, 1)
+      ctx.rotate((o.rotation * Math.PI) / 180)
+      ctx.drawImage(frame, -rawW / 2, -rawH / 2, rawW, rawH)
+    }
+  } finally {
+    ctx.restore()
+  }
+  return new VideoFrame(canvas, { timestamp: frame.timestamp, duration: frame.duration ?? undefined })
+}
+
+function newEncoder(mySession: number, width: number, height: number, q: Quality): VideoEncoder {
+  const enc = new VideoEncoder({
+    output: (chunk) => onChunk(mySession, chunk),
+    error: (e) => {
+      if (mySession === session) fail('编码器出错：' + e.message)
+    },
+  })
+  enc.configure({
+    codec: 'avc1.640028',
+    width,
+    height,
+    framerate: q.fps,
+    bitrate: q.bitrate,
+    hardwareAcceleration: 'prefer-hardware',
+    latencyMode: 'realtime',
+    avc: { format: 'annexb' },
+  })
+  return enc
+}
+
 async function startCapture() {
   stopCapture()
   const q = quality
@@ -209,22 +334,9 @@ async function startCapture() {
     const height = settings.height || q.height
     const processor = new MediaStreamTrackProcessor({ track })
     reader = processor.readable.getReader()
-    encoder = new VideoEncoder({
-      output: (chunk) => onChunk(mine, chunk),
-      error: (e) => {
-        if (mine === session) fail('编码器出错：' + e.message)
-      },
-    })
-    encoder.configure({
-      codec: 'avc1.640028',
-      width,
-      height,
-      framerate: q.fps,
-      bitrate: q.bitrate,
-      hardwareAcceleration: 'prefer-hardware',
-      latencyMode: 'realtime',
-      avc: { format: 'annexb' },
-    })
+    encoder = newEncoder(mine, width, height, q)
+    encodedWidth = width
+    encodedHeight = height
     stats.camera = track.label || '摄像头'
     stats.size = `${width} × ${height}`
     needKey = true
@@ -270,47 +382,66 @@ async function pump(mySession: number) {
         frame.close()
         continue
       }
-      const enc = encoder
+      // 转屏后画面宽高会变（比如 1280×720 换成 720×1280），编码器要按新尺寸重建并等下一张关键帧。
+      const o = frameOrientation(frame)
+      if (!o) {
+        frame.close()
+        continue
+      }
+      let enc = encoder
       // 编码器忙不过来就跳过这一帧。只是少送了画面，前后的参考关系没断，不用补基准帧。
       if (!enc || enc.state !== 'configured' || enc.encodeQueueSize > 4) {
         frame.close()
         continue
       }
+      if (o.width !== encodedWidth || o.height !== encodedHeight) {
+        try {
+          enc.close()
+        } catch {
+          // 已经关了
+        }
+        try {
+          enc = newEncoder(mySession, o.width, o.height, q)
+        } catch (e) {
+          encoder = null
+          frame.close()
+          throw e
+        }
+        encoder = enc
+        encodedWidth = o.width
+        encodedHeight = o.height
+        needKey = true
+        stats.size = `${o.width} × ${o.height}`
+      }
       const key = needKey || framesSinceKey >= q.keyframeInterval
       const started = performance.now()
-      // 开镜像时，把这一帧水平翻转到预览画布，再从画布取一帧交给编码器。
+      // 转屏、帧自带翻转或打开镜像时，把这一帧画正到预览画布，再从画布取一帧交给编码器。
       // 这台手机上没挂到页面里的画布取不到摄像头画面，所以必须用页面里这块可见的画布。
       let input: VideoFrame = frame
-      let flipped: VideoFrame | null = null
-      if (mirror.value && canvasEl.value) {
+      let baked: VideoFrame | null = null
+      if (o.rotation !== 0 || o.flip || mirror.value) {
         const c = canvasEl.value
-        const w = frame.displayWidth
-        const h = frame.displayHeight
-        const ctx = c.getContext('2d')
-        if (w > 0 && h > 0 && ctx) {
-          if (c.width !== w || c.height !== h) {
-            c.width = w
-            c.height = h
-          }
-          ctx.save()
-          ctx.translate(w, 0)
-          ctx.scale(-1, 1)
-          ctx.drawImage(frame, 0, 0, w, h)
-          ctx.restore()
-          try {
-            flipped = new VideoFrame(c, { timestamp: frame.timestamp, duration: frame.duration ?? undefined })
-            input = flipped
-          } catch {
-            // 从画布取帧失败就按原画面发，至少不中断推流。
-            flipped = null
-            input = frame
-          }
+        if (!c) {
+          frame.close()
+          continue
+        }
+        try {
+          baked = bakeOrientation(frame, o, mirror.value, c)
+        } catch {
+          baked = null
+        }
+        if (baked) {
+          input = baked
+        } else if (o.rotation !== 0 || o.flip) {
+          // 方向不对的画面宁可不发，也不能发侧着或倒着的画面出去。
+          frame.close()
+          continue
         }
       }
       try {
         enc.encode(input, { keyFrame: key })
       } finally {
-        flipped?.close()
+        baked?.close()
         frame.close()
       }
       encodeTotalMs += performance.now() - started
@@ -383,6 +514,8 @@ function stopCapture() {
     // 已经关了
   }
   encoder = null
+  encodedWidth = 0
+  encodedHeight = 0
   stream.value?.getTracks().forEach((track) => track.stop())
   stream.value = null
   stats.encodedFps = 0
