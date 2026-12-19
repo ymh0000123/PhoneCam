@@ -1,0 +1,9 @@
+EXPORTS
+    h264dec_create
+    h264dec_push
+    h264dec_flush
+    h264dec_reset
+    h264dec_get_frame
+    h264dec_counters
+    h264dec_destroy
+    h264dec_last_error

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=PhoneCam Phone
+Comment=A phonecam-phone application
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/phonecam-phone.exe %u
+Terminal=false
+Type=Application
+Icon=phonecam-phone.exe
+Categories=Utility;
+StartupWMClass=phonecam-phone.exe
+
+ 

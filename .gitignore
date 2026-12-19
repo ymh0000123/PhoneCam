@@ -1,0 +1,7 @@
+# 本机备份、临时验证目录
+/backups/
+.tmp-*/
+
+# 系统/编辑器杂项
+.DS_Store
+Thumbs.db

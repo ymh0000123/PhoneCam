@@ -1,0 +1,121 @@
+name: Build
+
+on:
+  push:
+    branches: [master, main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Windows 电脑端
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: '**/go.sum'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
+
+      - name: 安装 Wails v3 CLI
+        shell: pwsh
+        run: |
+          $env:GOWORK = "off"
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          "$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: 编译解码助手 h264dec.dll
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+          if (-not $msbuild) { throw "找不到 MSBuild" }
+          & $msbuild desktop/phonecam-desktop/native/h264dec/h264dec.vcxproj -p:Configuration=Release -p:Platform=x64 -m -nologo -v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force desktop/phonecam-desktop/bin | Out-Null
+          Copy-Item desktop/phonecam-desktop/native/bin/x64/h264dec.dll desktop/phonecam-desktop/bin/h264dec.dll
+
+      - name: 构建电脑端
+        shell: pwsh
+        run: |
+          Set-Location desktop/phonecam-desktop
+          npm ci --prefix frontend
+          wails3 task build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneCam-desktop-windows-x64
+          path: |
+            desktop/phonecam-desktop/bin/phonecam-desktop.exe
+            desktop/phonecam-desktop/bin/h264dec.dll
+          if-no-files-found: error
+
+  android:
+    name: Android 手机端
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: '**/go.sum'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: 安装 Android SDK 组件
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13599879"
+
+      - name: 安装 Wails v3 CLI
+        run: |
+          GOWORK=off go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: 构建 Android APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          cd phone/phonecam-phone
+          npm ci --prefix frontend
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            # 配了签名密钥：构建用统一签名（xiaofeishu.keystore）签过的 release 包
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+            wails3 task android:package ARCH=arm64
+          else
+            # 没配签名密钥：构建调试签名的 APK，可直接安装
+            wails3 task android:build ARCH=arm64
+            wails3 task android:assemble:apk
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneCam-android-arm64-apk
+          path: phone/phonecam-phone/bin/phonecam-phone.apk
+          if-no-files-found: error

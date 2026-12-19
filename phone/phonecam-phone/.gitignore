@@ -1,0 +1,14 @@
+.task
+.wails
+/bin
+frontend/dist
+frontend/node_modules
+
+# Android/Gradle 构建产物
+build/android/.gradle/
+build/android/build/
+build/android/app/build/
+build/android/app/src/main/jniLibs/
+build/android/gen/
+build/android/overlay.json
+build/android/local.properties

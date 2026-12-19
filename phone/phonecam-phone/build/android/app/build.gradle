@@ -1,0 +1,97 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = 'com.wails.app'
+    compileSdk = 36
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    defaultConfig {
+        applicationId = "com.phonecam.app"
+        minSdk = 21
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0"
+
+        // Configure supported ABIs
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    // 统一签名：沿用用户自建的 E:\p\3-p\xiaofeishu.keystore。
+    // 口令从环境变量 KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD 或 local.properties 同名项读取，不进仓库。
+    // KEY_PASSWORD 没配时沿用 KEYSTORE_PASSWORD；KEY_ALIAS 没配时默认 xiaofeishu。
+    // 只在 release 构建上用；debug 构建走 Android Gradle 插件自带的调试签名。
+    def signingProps = new Properties()
+    def signingPropsFile = rootProject.file("local.properties")
+    if (signingPropsFile.exists()) {
+        signingPropsFile.withInputStream { signingProps.load(it) }
+    }
+    def signingValue = { String name ->
+        def v = System.getenv(name)
+        if (v == null || v.trim().isEmpty()) {
+            v = signingProps.getProperty(name)
+        }
+        return (v == null || v.trim().isEmpty()) ? null : v.trim()
+    }
+    def releaseStorePassword = signingValue("KEYSTORE_PASSWORD")
+    def releaseKeyAlias = signingValue("KEY_ALIAS") ?: "xiaofeishu"
+    def releaseKeyPassword = signingValue("KEY_PASSWORD") ?: releaseStorePassword
+    // CI 等环境里 keystore 不在 E 盘时用 KEYSTORE_PATH 指过去；本机默认用统一签名。
+    def releaseStoreFile = signingValue("KEYSTORE_PATH") ?: "E:/p/3-p/xiaofeishu.keystore"
+
+    signingConfigs {
+        release {
+            storeFile = file(releaseStoreFile)
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig = signingConfigs.release
+        }
+        debug {
+            debuggable = true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+
+    // Source sets configuration
+    sourceSets {
+        main {
+            // JNI libraries are in jniLibs folder
+            jniLibs.srcDirs = ['src/main/jniLibs']
+            // Assets for the WebView
+            assets.srcDirs = ['src/main/assets']
+        }
+    }
+
+    // Packaging options
+    packagingOptions {
+        // Don't strip Go symbols in debug builds
+        doNotStrip '*/arm64-v8a/libwails.so'
+        doNotStrip '*/x86_64/libwails.so'
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'androidx.webkit:webkit:1.9.0'
+    implementation 'com.google.android.material:material:1.11.0'
+    implementation 'androidx.biometric:biometric:1.1.0'
+    implementation 'androidx.security:security-crypto:1.1.0-alpha06'
+}
